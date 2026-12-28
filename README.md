@@ -45,6 +45,7 @@ python run.py --dryrun  # preview changes without modifying files
 python run.py --quiet   # errors and final summary only (for cron/scripts)
 python run.py --auto    # never prompt; exit 1 if any file is skipped or fails
 python run.py --auto skip  # skip files with several TMDB matches
+python run.py --watch   # watch HOME for new videos until Ctrl+C
 python run.py --recursive  # scan nested folders under HOME (overrides RECURSIVE_SCAN)
 python run.py --platform jellyfin  # use another media server's layout (overrides PLATFORM)
 python run.py --history # list recorded rename batches
@@ -71,6 +72,12 @@ python run.py --auto --quiet || echo "some files need attention"
 Successful renames are recorded in `rename_history.json` (next to `config.json`). `--history` lists each batch with its id, file count, undo index (`undo 1` is the newest batch), and src → dest paths. Undo moves files back to `HOME` and removes empty show/season folders.
 
 TMDB series choices (from prompts or automatic single matches) are saved in `series_cache.json` beside `config.json`. Keys are the parsed show name and optional filename year; values store the TMDB id, name, year, and country. Later runs reuse the cache after verifying the id still appears in TMDB search results. Delete `series_cache.json` to clear cached selections and be prompted again.
+
+### Watch for new episodes
+
+Run `python run.py --watch` before copying videos into `HOME`. Files already present at startup are left alone unless they change. Use a normal run to process a backlog. The watcher checks every five seconds and waits for a non-empty file to stay unchanged across two checks. If downloads can pause for longer, use a temporary extension such as `.part` until the download finishes.
+
+Each group of ready videos and their companions forms one undo batch. Unchanged files are not processed repeatedly, even with `--dryrun` or after a skip. For unattended use, `--watch --quiet` skips ambiguous matches unless you specify `--auto first`. It prints only errors and a summary per batch. Press Ctrl+C to stop. If a move is in progress, the watcher finishes the current video and its companions and records the moves before exiting. With automatic matching, the exit code reflects skips and failures across all batches.
 
 ### Supported input filenames
 

@@ -3,6 +3,7 @@
 import argparse
 import os
 import sys
+from contextlib import nullcontext
 from typing import Literal, TypedDict
 
 import file_io as io
@@ -10,6 +11,7 @@ import history
 import log
 import moviedb
 import series_cache
+import watch as watcher
 
 parser = argparse.ArgumentParser(prog='Episode Renamer')
 parser.add_argument(
@@ -44,6 +46,11 @@ parser.add_argument(
 	help='Media server naming layout (overrides config PLATFORM; default: plex).',
 )
 mode = parser.add_mutually_exclusive_group()
+mode.add_argument(
+	'--watch',
+	action='store_true',
+	help='Watch HOME for new or changed videos. Wait for writes to stop. Ctrl+C to exit.',
+)
 mode.add_argument(
 	'--undo',
 	nargs='?',
@@ -217,15 +224,16 @@ def _process_file(
 	f: dict,
 	config: Config,
 	matches: dict,
+	moves: list[dict],
 	session_resolved: set[tuple],
 	dryrun: bool,
 	auto: str | None = None,
-) -> list[dict] | Literal['skipped', 'previewed']:
+) -> Literal['processed', 'skipped', 'previewed', 'deferred']:
 	"""
 	Resolve metadata and optionally rename one video (plus subtitle and sidecar files).
 
-	Returns a list of move records ``{'src', 'dest'}`` on success, 'previewed' for a
-	dry-run, or 'skipped'. ``auto`` is None (prompt) or 'first' / 'skip' (never prompt).
+	Append each successful move to the batch as it happens. A changing file is
+	deferred until it settles. A dry run returns 'previewed' instead of moving files.
 	Raises on hard failures so the caller can isolate the error and continue
 	the batch.
 	"""
@@ -385,6 +393,14 @@ def _process_file(
 		for side in io.find_sidecar_files(source_dir, video_name)
 	]
 
+	# A slow TMDB lookup or a prompt can outlast a pause in a download.
+	if (
+		'watch_signature' in f
+		and watcher.signature(os.path.join(source_dir, video_name)) != f['watch_signature']
+	):
+		log.info(video_rel, prefix='Still writing')
+		return 'deferred'
+
 	if dryrun:
 		log.warn(
 			f'{video_rel} -> {new_filename}',
@@ -397,41 +413,28 @@ def _process_file(
 			)
 		return 'previewed'
 
-	moves: list[dict] = []
-	src = os.path.join(config['HOME'], video_rel)
-	dest, moved_video = io.rename_and_move(
-		source_dir,
-		video_name,
-		config['MOVED'],
-		new_filename,
-		chosen['name'],
-		chosen['year'],
-		season,
-		platform,
-	)
-	if moved_video:
-		moves.append({'src': src, 'dest': dest})
-
-	for sub_name, sub_new in subtitle_plans:
-		try:
-			sub_src = os.path.join(source_dir, sub_name)
-			sub_dest, moved_sub = io.rename_and_move(
-				source_dir,
-				sub_name,
-				config['MOVED'],
-				sub_new,
-				chosen['name'],
-				chosen['year'],
-				season,
-				platform,
-			)
-			if moved_sub:
-				moves.append({'src': sub_src, 'dest': sub_dest})
-		except (io.FileIOException, OSError) as e:
-			# Video already moved; keep going so successful moves are journaled.
-			log.error(f'{sub_name}: {e}', prefix='Failed')
-
-	return moves
+	with watcher.finish_moves() if 'watch_signature' in f else nullcontext():
+		for name, target in [(video_name, new_filename), *subtitle_plans]:
+			try:
+				dest, moved = io.rename_and_move(
+					source_dir,
+					name,
+					config['MOVED'],
+					target,
+					chosen['name'],
+					chosen['year'],
+					season,
+					platform,
+				)
+			except (io.FileIOException, OSError) as e:
+				if name == video_name:
+					raise
+				# Keep the successful moves even if one companion fails.
+				log.error(f'{name}: {e}', prefix='Failed')
+				continue
+			if moved:
+				moves.append({'src': os.path.join(source_dir, name), 'dest': dest})
+	return 'processed'
 
 
 def _restore_move(move: dict, dryrun: bool, moved_root: str) -> bool:
@@ -573,12 +576,12 @@ def main(
 	recursive: bool = False,
 	auto: str | None = None,
 	platform: str | io.Platform | None = None,
+	watch: bool = False,
 ) -> int:
 	"""
-	Main rename function. Returns the process exit code: non-zero only with ``auto``
-	when a file was skipped or failed (or setup failed).
+	Run a single scan or watch for arrivals. With --auto, remember failures across batches.
 	"""
-	failure_code = 1 if auto else 0
+	failure_code = 1 if auto or watch else 0
 	log.info('Running renamer...')
 	if dryrun:
 		log.warn('No files will be moved', prefix='Dry-run')
@@ -595,11 +598,35 @@ def main(
 		return failure_code
 
 	scan_recursive = recursive or config['RECURSIVE_SCAN']
-	found = io.find_files(config['HOME'], recursive=scan_recursive)
-	if len(found) == 0:
-		log.warn('No files found', prefix='Skip')
-		return 0
+	if not watch:
+		try:
+			found = io.find_files(config['HOME'], recursive=scan_recursive)
+		except OSError as e:
+			log.error(str(e), prefix='Error')
+			return failure_code
+		if not found:
+			log.warn('No files found', prefix='Skip')
+			return 0
+		return _run_batch(found, config, dryrun, auto)
 
+	# A quiet watcher has no visible choices to present at an interactive prompt.
+	if auto is None and log.is_quiet():
+		auto = 'skip'
+	status = 0
+	try:
+		for found in watcher.batches(config['HOME'], recursive=scan_recursive):
+			status |= _run_batch(found, config, dryrun, auto, watching=True)
+	except KeyboardInterrupt:
+		log.info('Stopped watching.')
+	except OSError as e:
+		log.error(str(e), prefix='Error')
+		return 1
+	return status
+
+
+def _run_batch(
+	found: list[dict], config: Config, dryrun: bool, auto: str | None, *, watching: bool = False
+) -> int:
 	log.info(f'{len(found)} file(s)', prefix='Found')
 
 	try:
@@ -608,41 +635,41 @@ def main(
 		log.error(str(e), prefix='Cache')
 		matches = {}
 	session_resolved: set[tuple] = set()
-	moves = []
-	moved = 0
+	moves: list[dict] = []
 	skipped = 0
 	unresolved = 0
 	failed = 0
 
-	for f in found:
-		try:
-			result = _process_file(f, config, matches, session_resolved, dryrun, auto)
-		except (moviedb.MovieDBException, io.FileIOException, OSError) as e:
-			log.error(f'{f["rel_path"]}: {e}', prefix='Failed')
-			failed += 1
-			continue
+	try:
+		for f in found:
+			try:
+				result = _process_file(f, config, matches, moves, session_resolved, dryrun, auto)
+			except (moviedb.MovieDBException, io.FileIOException, OSError) as e:
+				log.error(f'{f["rel_path"]}: {e}', prefix='Failed')
+				failed += 1
+				continue
 
-		if result == 'skipped':
-			skipped += 1
-			unresolved += 1
-		elif result == 'previewed':
-			skipped += 1
-		else:
-			moves.extend(result)
-			moved += len(result)
+			if result == 'skipped':
+				skipped += 1
+				unresolved += 1
+			elif result == 'previewed':
+				skipped += 1
 
-	if moves and not dryrun:
-		try:
-			history.append_batch(moves)
-		except history.HistoryException as e:
-			log.error(str(e), prefix='History')
+	finally:
+		# Ctrl+C during a later lookup must not discard earlier moves.
+		if moves and not dryrun:
+			try:
+				with watcher.finish_moves() if watching else nullcontext():
+					history.append_batch(moves)
+			except history.HistoryException as e:
+				log.error(str(e), prefix='History')
 
 	try:
 		series_cache.save_cache(matches)
 	except series_cache.SeriesCacheException as e:
 		log.error(str(e), prefix='Cache')
 
-	summary = f'{moved} moved, {skipped} skipped, {failed} failed'
+	summary = f'{len(moves)} moved, {skipped} skipped, {failed} failed'
 	log.summary(summary, prefix='Done', tone='warn' if failed else 'info')
 	return 1 if auto and (unresolved or failed) else 0
 
@@ -656,5 +683,11 @@ if __name__ == '__main__':
 		undo_batches(args.undo, args.dryrun)
 	else:
 		sys.exit(
-			main(args.dryrun, recursive=args.recursive, auto=args.auto, platform=args.platform)
+			main(
+				args.dryrun,
+				recursive=args.recursive,
+				auto=args.auto,
+				platform=args.platform,
+				watch=args.watch,
+			)
 		)

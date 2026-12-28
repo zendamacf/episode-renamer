@@ -1,4 +1,5 @@
 import json
+import os
 
 import pytest
 from helpers import PARSEABLE_FILENAMES, assert_logged
@@ -416,7 +417,7 @@ class TestFindFiles:
 		found = io.find_files(str(tmp_path), recursive=True)
 
 		assert len(found) == 1
-		assert found[0]['rel_path'] == f'downloads/{filename}'
+		assert found[0]['rel_path'] == os.path.join('downloads', filename)
 
 	def test_non_recursive_skips_nested_videos(self, tmp_path):
 		nested = tmp_path / 'downloads'
@@ -440,7 +441,7 @@ class TestFindFiles:
 		found = io.find_files(str(tmp_path), recursive=True)
 
 		assert len(found) == 1
-		assert found[0]['rel_path'] == f'downloads/{filename}'
+		assert found[0]['rel_path'] == os.path.join('downloads', filename)
 
 
 class TestPromptUser:

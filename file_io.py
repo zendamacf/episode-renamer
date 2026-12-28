@@ -8,7 +8,7 @@ import json
 import os
 import re
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from enum import Enum
 from typing import Any, TypedDict
 
@@ -140,46 +140,44 @@ def read_config(filename: str) -> dict:
 	return config
 
 
-def _append_video_file(
-	found: list,
-	directory: str,
-	rel_path: str,
-	filename: str,
-) -> None:
-	if not is_video_file(filename):
+def video_paths(directory: str, *, recursive: bool) -> Iterator[str]:
+	"""List video paths in scan order without parsing files still being written."""
+	if not recursive:
+		for name in sorted(os.listdir(directory), key=str.lower):
+			if is_video_file(name) and os.path.isfile(os.path.join(directory, name)):
+				yield name
 		return
-	try:
-		parsed = parse_filename(filename)
-	except FileIOException as e:
-		log.error(f'{rel_path}: {repr(e)}', prefix='Error')
-		return
-	parsed['rel_path'] = rel_path
-	found.append(parsed)
+
+	def scan_error(error: OSError) -> None:
+		# os.walk silently ignores a missing or unreadable HOME by default.
+		if error.filename == directory:
+			raise error
+
+	for root, dirnames, filenames in os.walk(directory, onerror=scan_error):
+		dirnames.sort(key=str.lower)
+		for name in sorted(filenames, key=str.lower):
+			path = os.path.join(root, name)
+			if is_video_file(name) and os.path.isfile(path):
+				yield os.path.relpath(path, directory)
+
+
+def parse_video_paths(paths: Iterable[str]) -> list[dict]:
+	found = []
+	for path in paths:
+		try:
+			parsed = parse_filename(os.path.basename(path))
+		except FileIOException as e:
+			log.error(f'{path}: {repr(e)}', prefix='Error')
+			continue
+		parsed['rel_path'] = path
+		found.append(parsed)
+	return found
 
 
 def find_files(directory: str, *, recursive: bool = False) -> list:
-	"""
-	Gets a list of video files in a given directory.
-
-	When ``recursive`` is True, scans nested folders under ``directory`` and sets
-	``rel_path`` on each entry (relative to ``directory``).
-	"""
+	"""Find and parse videos, including their paths relative to the scan directory."""
 	log.info(directory, prefix='Checking')
-	found: list = []
-	if recursive:
-		for root, dirnames, filenames in os.walk(directory):
-			dirnames.sort(key=str.lower)
-			for filename in sorted(filenames, key=str.lower):
-				abs_path = os.path.join(root, filename)
-				if not os.path.isfile(abs_path):
-					continue
-				rel_path = os.path.relpath(abs_path, directory)
-				_append_video_file(found, directory, rel_path, filename)
-	else:
-		for filename in sorted(os.listdir(directory), key=str.lower):
-			if os.path.isfile(os.path.join(directory, filename)):
-				_append_video_file(found, directory, filename, filename)
-	return found
+	return parse_video_paths(video_paths(directory, recursive=recursive))
 
 
 def is_video_file(filename: str) -> bool:
