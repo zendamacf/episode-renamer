@@ -10,6 +10,7 @@ import re
 import shutil
 from collections.abc import Callable, Iterable, Iterator
 from enum import Enum
+from pathlib import Path
 from typing import Any, TypedDict
 
 import log
@@ -115,8 +116,8 @@ def _validate_home_moved(home: str, moved: str) -> None:
 		raise FileIOException(
 			f'HOME and MOVED must be different directories (both resolve to {home_norm}).'
 		)
-	nested = home_norm.startswith(moved_norm + os.sep) or moved_norm.startswith(home_norm + os.sep)
-	if nested:
+	home_path, moved_path = Path(home_norm), Path(moved_norm)
+	if home_path.is_relative_to(moved_path) or moved_path.is_relative_to(home_path):
 		raise FileIOException(
 			'HOME and MOVED must not nest inside each other '
 			f'(HOME={home_norm}, MOVED={moved_norm}).'
