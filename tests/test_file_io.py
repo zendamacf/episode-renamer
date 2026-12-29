@@ -108,6 +108,33 @@ class TestReadConfig:
 		with pytest.raises(io.FileIOException, match='must not nest'):
 			io.read_config(str(path))
 
+	@pytest.mark.parametrize('root_key', ['HOME', 'MOVED'])
+	def test_filesystem_root_raises(self, tmp_path, root_key):
+		path = tmp_path / 'config.json'
+		config = {
+			'MOVIEDB_KEY': 'key',
+			'HOME': str(tmp_path / 'home'),
+			'MOVED': str(tmp_path / 'moved'),
+		}
+		config[root_key] = tmp_path.anchor
+		path.write_text(json.dumps(config))
+		with pytest.raises(io.FileIOException, match='must not nest'):
+			io.read_config(str(path))
+
+	def test_sibling_with_shared_prefix_is_accepted(self, tmp_path):
+		path = tmp_path / 'config.json'
+		config = {
+			'MOVIEDB_KEY': 'key',
+			'HOME': str(tmp_path / 'tv'),
+			'MOVED': str(tmp_path / 'tv-sorted'),
+		}
+		path.write_text(json.dumps(config))
+		assert io.read_config(str(path)) == config
+
+	def test_example_config_is_valid(self):
+		example = os.path.join(os.path.dirname(io.__file__), 'config-example.json')
+		assert io.read_config(example)['PLATFORM'] == 'plex'
+
 
 class TestIsVideoFile:
 	@pytest.mark.parametrize(

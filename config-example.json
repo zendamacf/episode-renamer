@@ -1,7 +1,7 @@
 {
     "MOVIEDB_KEY": "XXXXXXXXXXXXXXXXXXX",
     "HOME": "/home/user/to_sort/",
-    "MOVED": "/home/user/to_sort/done/",
+    "MOVED": "/home/user/sorted/",
     "SUBTITLE_LANG": "en",
     "PLATFORM": "plex",
     "RECURSIVE_SCAN": false
