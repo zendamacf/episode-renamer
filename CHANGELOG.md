@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 <!-- towncrier release notes start -->
 
+## [1.2.0](https://github.com/zendamacf/episode-renamer/releases/tag/v1.2.0) (2026-12-30)
+
+### Features
+
+- Add `--watch` to rename new videos after their size stabilizes and record each batch for undo. ([#83](https://github.com/zendamacf/episode-renamer/issues/83))
+
+### Bug Fixes
+
+- Reject `config.json` when `HOME` or `MOVED` is a filesystem root that contains the other. Correct the nested paths in `config-example.json`. ([#95](https://github.com/zendamacf/episode-renamer/issues/95))
+
+### Misc
+
+- [#92](https://github.com/zendamacf/episode-renamer/issues/92)
+- Fix the test workflow for pull requests from forks.
+
+
 ## [1.1.0](https://github.com/zendamacf/episode-renamer/releases/tag/v1.1.0) (2026-11-11)
 
 ### Features
